@@ -2,6 +2,7 @@ package main
 
 import (
 	"compress/gzip"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -61,13 +62,15 @@ type Profile struct {
 }
 
 type Board struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	PinCount  int    `json:"pin_count"`
-	ImageURL  string `json:"image_url"`
-	OwnerName string `json:"owner_name"`
-	OwnerUser string `json:"owner_user"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	PinCount    int    `json:"pin_count"`
+	ImageURL    string `json:"image_url"`
+	ImageWidth  int    `json:"image_width"`
+	ImageHeight int    `json:"image_height"`
+	OwnerName   string `json:"owner_name"`
+	OwnerUser   string `json:"owner_user"`
 }
 
 var allowedDomains = []string{"pinimg.com", "i.pinimg.com", "pinterest.com"}
@@ -76,6 +79,20 @@ var (
 	pinterestCookieHeader string
 	pinterestCSRFToken    string
 )
+
+var pinterestClient = &http.Client{
+	Transport: func() *http.Transport {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.ForceAttemptHTTP2 = false
+		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		return transport
+	}(),
+	Timeout: 20 * time.Second,
+}
 
 func loadDotEnv() {
 	data, err := os.ReadFile(".env")
@@ -377,7 +394,7 @@ func searchHandler(c *gin.Context) {
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Request failed"})
@@ -627,7 +644,7 @@ func fetchPinDetails(pinID string, csrftoken string) (Pin, error) {
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return Pin{}, &pinFetchError{httpStatus: http.StatusBadGateway, message: "Could not reach Pinterest."}
@@ -761,7 +778,7 @@ func fetchRelatedPins(pinID string, csrftoken string, bookmark string) ([]Pin, s
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return []Pin{}, ""
@@ -1082,7 +1099,7 @@ func fetchUserProfile(username string, csrftoken string) (Profile, string) {
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return Profile{}, ""
@@ -1195,7 +1212,7 @@ func fetchBoards(username string, csrftoken string, bookmark string) ([]Board, s
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", ""
@@ -1233,7 +1250,9 @@ func fetchBoards(username string, csrftoken string, bookmark string) ([]Board, s
 				PinCount    int    `json:"pin_count"`
 				CoverImages struct {
 					Cover200x150 *struct {
-						URL string `json:"url"`
+						URL    string `json:"url"`
+						Width  int    `json:"width"`
+						Height int    `json:"height"`
 					} `json:"200x150"`
 				} `json:"cover_images"`
 				ImageCoverURL string `json:"image_cover_url"`
@@ -1252,17 +1271,25 @@ func fetchBoards(username string, csrftoken string, bookmark string) ([]Board, s
 			continue
 		}
 		imageURL := ""
+		imageWidth := 0
+		imageHeight := 0
 		if r.CoverImages.Cover200x150 != nil {
 			imageURL = fmt.Sprintf("/image?url=%s", url.QueryEscape(r.CoverImages.Cover200x150.URL))
+			imageWidth = r.CoverImages.Cover200x150.Width
+			imageHeight = r.CoverImages.Cover200x150.Height
 		} else if r.ImageCoverURL != "" {
 			imageURL = fmt.Sprintf("/image?url=%s", url.QueryEscape(r.ImageCoverURL))
+			imageWidth = 200
+			imageHeight = 150
 		}
 		boards = append(boards, Board{
-			ID:       r.ID,
-			Name:     r.Name,
-			URL:      r.URL,
-			PinCount: r.PinCount,
-			ImageURL: imageURL,
+			ID:          r.ID,
+			Name:        r.Name,
+			URL:         r.URL,
+			PinCount:    r.PinCount,
+			ImageURL:    imageURL,
+			ImageWidth:  imageWidth,
+			ImageHeight: imageHeight,
 		})
 	}
 
@@ -1311,7 +1338,7 @@ func fetchUserCreatedPins(userID string, username string, csrftoken string, book
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, ""
@@ -1417,7 +1444,7 @@ func fetchUserProfilePins(username string, csrftoken string, bookmark string) ([
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, ""
@@ -1505,7 +1532,7 @@ func fetchBoardInfo(username string, slug string, csrftoken string) Board {
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return Board{}
@@ -1611,7 +1638,7 @@ func fetchBoardPins(boardID string, sourceURL string, csrftoken string, bookmark
 
 	setPinterestAuth(req, csrftoken)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pinterestClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", ""
@@ -1686,7 +1713,7 @@ func fetchCSRFToken() string {
 		return ""
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := pinterestClient
 	req, _ := http.NewRequest(http.MethodGet, "https://www.pinterest.com/", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 	resp, err := client.Do(req)
